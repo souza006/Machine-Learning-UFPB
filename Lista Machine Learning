@@ -1,0 +1,272 @@
+# --- Instalação e Carregamento de Pacotes ---
+# Garanta que todos os pacotes necessários estão instalados
+# install.packages(c("MASS", "ggplot2", "mclust", "e1071", "nnet", "rpart", "rpart.plot", "class", "caTools"))
+
+library(nnet)
+library(MASS)
+library(ggplot2)
+library(mclust)
+library(e1071)
+library(rpart)
+library(rpart.plot)
+library(class)
+library(caTools)
+
+# =======================================================
+# ETAPA 1: Geração e Combinação dos Dados
+# =======================================================
+
+N_ELEMENTOS <- 150 
+set.seed(42)
+
+# Geração dos dados
+mu_1 <- c(25, 10); cov_1 <- matrix(c(100, 0, 0, 25), nrow = 2, byrow = TRUE)
+classe_1 <- mvrnorm(n = N_ELEMENTOS, mu = mu_1, Sigma = cov_1)
+labels_1 <- rep(0, N_ELEMENTOS)
+mu_2 <- c(60, 30); cov_2 <- matrix(c(36, 0, 0, 144), nrow = 2, byrow = TRUE)
+classe_2 <- mvrnorm(n = N_ELEMENTOS, mu = mu_2, Sigma = cov_2)
+labels_2 <- rep(1, N_ELEMENTOS)
+
+X <- rbind(classe_1, classe_2)
+Y <- c(labels_1, labels_2)
+
+dados_finais <- data.frame(
+  X1 = X[, 1],
+  X2 = X[, 2],
+  Classe = factor(Y),
+  Classe_Fator = factor(Y)
+)
+
+cat("--- Resultados da Geração de Dados ---\n")
+print(paste("Dimensões do Conjunto de Dados (X):", dim(X)[1], "linhas,", dim(X)[2], "colunas"))
+
+# Visualização da Etapa 1
+plot_dados <- ggplot(dados_finais, aes(x = X1, y = X2, color = Classe, shape = Classe)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+  labs(title = "Distribuicao dos Dados Gerados", x = "Variavel X1", y = "Variavel X2") +
+  theme_minimal()
+print(plot_dados)
+
+
+# =======================================================
+# ETAPA 2: K-means 
+# =======================================================
+
+cat("\n--- ETAPA 2: K-means ---\n")
+set.seed(42) 
+kmeans_result <- kmeans(x = X, centers = 2, nstart = 20)
+dados_finais$Cluster <- factor(kmeans_result$cluster) 
+ari <- adjustedRandIndex(x = as.integer(dados_finais$Cluster), y = as.integer(dados_finais$Classe))
+cat(sprintf("ARI: %.4f\n", ari))
+
+# Visualização da Etapa 2
+plot_kmeans <- ggplot(dados_finais, aes(x = X1, y = X2, color = Cluster, shape = Classe)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("1" = "orange", "2" = "darkgreen")) +
+  labs(title = "Agrupamento K-means (Cores) vs. Classes Reais (Shapes)", x = "Variavel X1", y = "Variavel X2") +
+  theme_minimal()
+print(plot_kmeans)
+
+
+# =======================================================
+# ETAPA 3: Fuzzy C-means 
+# =======================================================
+
+cat("\n--- ETAPA 3: Fuzzy C-means ---\n")
+set.seed(42)
+fcm_result <- cmeans(x = X, centers = 2, m = 2, iter.max = 100, verbose = FALSE)
+dados_finais$m1 <- fcm_result$membership[, 1]
+cat("Centroides Fuzzy:\n"); print(fcm_result$centers)
+
+# Visualização da Etapa 3
+plot_fcm <- ggplot(dados_finais, aes(x = X1, y = X2, color = m1)) +
+  geom_point(size = 3) +
+  scale_color_gradient(low = "lightgray", high = "red", name = "Pertinencia\nao Cluster 1 (m1)") +
+  labs(title = "Agrupamento Fuzzy C-means (Cor = Grau de Pertinencia a C1)", x = "Variavel X1", y = "Variavel X2") +
+  theme_minimal()
+print(plot_fcm)
+
+
+#=======================================================
+# PARTICIONAMENTO TREINO/TESTE 
+#=======================================================
+
+cat("\n--- Particionamento Treino/Teste (80/20) ---\n")
+set.seed(42)
+sample <- sample.split(dados_finais$Classe, SplitRatio = 0.80)
+
+dados_treino <- subset(dados_finais, sample == TRUE)
+dados_teste <- subset(dados_finais, sample == FALSE)
+
+print(paste("Tamanho do conjunto de Treino:", nrow(dados_treino)))
+print(paste("Tamanho do conjunto de Teste:", nrow(dados_teste)))
+
+# Geração da grade para plotagem das fronteiras (baseada no range do conjunto completo)
+range_x1 <- seq(min(dados_finais$X1) - 5, max(dados_finais$X1) + 5, length.out = 100)
+range_x2 <- seq(min(dados_finais$X2) - 5, max(dados_finais$X2) + 5, length.out = 100)
+grade <- expand.grid(X1 = range_x1, X2 = range_x2)
+
+#=======================================================
+# ETAPA 4 : REGRESSÃO LOGÍSTICA 
+#=======================================================
+
+cat("\n--- ETAPA 4: Regressão Logística ---\n")
+modelo_rl <- glm(Classe ~ X1 + X2, data = dados_treino, family = binomial(link = "logit"))
+probabilidades <- predict(modelo_rl, type = "response", newdata = dados_teste)
+previsoes_rl <- factor(ifelse(probabilidades > 0.5, 1, 0))
+
+# Visualização da Etapa 4
+grade$prob <- predict(modelo_rl, newdata = grade, type = "response")
+grade$previsao <- ifelse(grade$prob > 0.5, 1, 0)
+
+plot_fronteira <- ggplot(dados_finais, aes(x = X1, y = X2, color = Classe)) +
+  geom_tile(data = grade, aes(x = X1, y = X2, fill = factor(previsao)), alpha = 0.1, show.legend = FALSE, inherit.aes = FALSE) + 
+  stat_contour(data = grade, aes(x = X1, y = X2, z = prob), breaks = 0.5, color = "black", size = 1, inherit.aes = FALSE) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+  scale_fill_manual(values = c("0" = "blue", "1" = "red")) +
+  labs(title = "Fronteira de Decisão da Regressão Logística", x = "Variavel X1", y = "Variavel X2", color = "Classe Real") +
+  theme_minimal()
+print(plot_fronteira)
+
+# Métricas
+matriz_confusao_rl <- table(Real = dados_teste$Classe_Fator, Previsto = previsoes_rl)
+Acuracia_rl <- sum(diag(matriz_confusao_rl)) / sum(matriz_confusao_rl)
+cat("Matriz de Confusão (Teste):\n"); print(matriz_confusao_rl)
+cat(sprintf("Acurácia (Teste): %.4f\n", Acuracia_rl))
+
+
+#=======================================================
+# ETAPA 5 : REDE NEURAL ARTIFICIAL 
+#=======================================================
+
+cat("\n--- ETAPA 5: Rede Neural Artificial ---\n")
+set.seed(42)
+modelo_rna <- nnet(Classe_Fator ~ X1 + X2, data = dados_treino, size = 5, decay = 0.01, maxit = 100, linout = FALSE, trace = FALSE)
+previsoes_rna <- predict(modelo_rna, newdata = dados_teste, type = "class")
+previsoes_rna <- factor(previsoes_rna)
+
+# Visualização da Etapa 5
+grade$previsao <- predict(modelo_rna, newdata = grade, type = "class")
+
+plot_rna_fronteira <- ggplot(dados_finais, aes(x = X1, y = X2, color = Classe_Fator)) +
+  geom_tile(data = grade, aes(x = X1, y = X2, fill = factor(previsao)), alpha = 0.1, show.legend = FALSE, inherit.aes = FALSE) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+  scale_fill_manual(values = c("0" = "blue", "1" = "red")) +
+  labs(title = "Fronteira de Decisão da Rede Neural Artificial", x = "Variavel X1", y = "Variavel X2", color = "Classe Real") +
+  theme_minimal()
+print(plot_rna_fronteira)
+
+# Métricas
+matriz_confusao_rna <- table(Real = dados_teste$Classe_Fator, Previsto = previsoes_rna)
+Acuracia_rna <- sum(diag(matriz_confusao_rna)) / sum(matriz_confusao_rna)
+cat("Matriz de Confusão (Teste):\n"); print(matriz_confusao_rna)
+cat(sprintf("Acurácia (Teste): %.4f\n", Acuracia_rna))
+
+
+#=======================================================
+# ETAPA 6 : SVM 
+#=======================================================
+
+cat("\n--- ETAPA 6: Máquina de Vetores de Suporte (SVM) ---\n")
+set.seed(42)
+modelo_svm <- svm(Classe_Fator ~ X1 + X2, data = dados_treino, kernel = "linear", cost = 1)
+previsoes_svm <- predict(modelo_svm, newdata = dados_teste)
+
+# Visualização da Etapa 6
+grade$previsao <- predict(modelo_svm, newdata = grade, type = "class")
+
+plot_svm_fronteira <- ggplot(dados_finais, aes(x = X1, y = X2, color = Classe_Fator)) +
+  geom_tile(data = grade, aes(x = X1, y = X2, fill = factor(previsao)), alpha = 0.1, show.legend = FALSE, inherit.aes = FALSE) +
+  geom_point(alpha = 0.7) +
+  geom_point(data = dados_treino[modelo_svm$index, ], aes(x = X1, y = X2), shape = 21, color = "black", fill = NA, size = 3, stroke = 1, inherit.aes = FALSE) +
+  scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+  scale_fill_manual(values = c("0" = "blue", "1" = "red")) +
+  labs(title = "Fronteira de Decisão da Máquina de Vetores de Suporte (SVM)", subtitle = "Pontos com borda preta são os Vetores de Suporte (do conjunto de TREINO)", x = "Variavel X1", y = "Variavel X2", color = "Classe Real") +
+  theme_minimal()
+print(plot_svm_fronteira)
+
+# Métricas
+matriz_confusao_svm <- table(Real = dados_teste$Classe_Fator, Previsto = previsoes_svm)
+Acuracia_svm <- sum(diag(matriz_confusao_svm)) / sum(matriz_confusao_svm)
+cat("Matriz de Confusão (Teste):\n"); print(matriz_confusao_svm)
+cat(sprintf("Acurácia (Teste): %.4f\n", Acuracia_svm))
+
+
+#=======================================================
+# ETAPA 7 : ÁRVORE DE DECISÃO 
+#=======================================================
+
+cat("\n--- ETAPA 7: Árvore de Decisão ---\n")
+set.seed(42) 
+modelo_arvore <- rpart(Classe_Fator ~ X1 + X2, data = dados_treino, method = "class", control = rpart.control(minsplit = 2, cp = 0))
+previsoes_arvore <- predict(modelo_arvore, newdata = dados_teste, type = "class")
+previsoes_arvore <- factor(previsoes_arvore)
+
+# Visualização da Etapa 7 - Árvore
+plot_arvore_simples <- rpart.plot(modelo_arvore, extra = 104, branch.lty = 2, main = "Árvore de Decisão Simples (Treinada no 80%)")
+print(plot_arvore_simples)
+
+# Visualização da Etapa 7 - Fronteira
+grade$previsao <- predict(modelo_arvore, newdata = grade, type = "class")
+
+plot_arvore_fronteira <- ggplot(dados_finais, aes(x = X1, y = X2, color = Classe_Fator)) +
+  geom_tile(data = grade, aes(x = X1, y = X2, fill = factor(previsao)), alpha = 0.1, show.legend = FALSE, inherit.aes = FALSE) + 
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+  scale_fill_manual(values = c("0" = "blue", "1" = "red")) +
+  labs(title = "Fronteira de Decisão da Árvore de Decisão", x = "Variavel X1", y = "Variavel X2", color = "Classe Real") +
+  theme_minimal()
+print(plot_arvore_fronteira)
+
+# Métricas
+matriz_confusao_arvore <- table(Real = dados_teste$Classe_Fator, Previsto = previsoes_arvore)
+Acuracia_arvore <- sum(diag(matriz_confusao_arvore)) / sum(matriz_confusao_arvore)
+cat("Matriz de Confusão (Teste):\n"); print(matriz_confusao_arvore)
+cat(sprintf("Acurácia (Teste): %.4f\n", Acuracia_arvore))
+
+
+#=======================================================
+# ETAPA 8 : K-VIZINHOS MAIS PRÓXIMOS 
+#=======================================================
+
+cat("\n--- ETAPA 8: K-Vizinhos Mais Próximos (KNN) ---\n")
+
+dados_treino_features <- as.matrix(dados_treino[, c("X1", "X2")])
+dados_teste_features <- as.matrix(dados_teste[, c("X1", "X2")])
+labels_treino <- dados_treino$Classe_Fator
+
+# Função auxiliar para plotagem de fronteira KNN (adaptada para TREINO/TESTE)
+plot_knn_fronteira <- function(k_val, data_treino_features, data_labels_treino) {
+  previsao_grade <- knn(
+    train = data_treino_features, 
+    test = as.matrix(grade[, c("X1", "X2")]), # Usa a grade completa para plot
+    cl = data_labels_treino, 
+    k = k_val
+  )
+  grade$previsao <- previsao_grade
+  
+  ggplot(dados_finais, aes(x = X1, y = X2, color = Classe_Fator)) +
+    geom_tile(data = grade, aes(x = X1, y = X2, fill = factor(previsao)), alpha = 0.1, show.legend = FALSE, inherit.aes = FALSE) + 
+    geom_point(alpha = 0.7) +
+    scale_color_manual(values = c("0" = "blue", "1" = "red")) +
+    scale_fill_manual(values = c("0" = "blue", "1" = "red")) +
+    labs(title = paste("Fronteira de Decisão KNN (k =", k_val, ")"), x = "Variavel X1", y = "Variavel X2", color = "Classe Real") +
+    theme_minimal()
+}
+
+# Plote as fronteiras de decisão para k=1 e k=20
+print(plot_knn_fronteira(1, dados_treino_features, labels_treino))
+print(plot_knn_fronteira(20, dados_treino_features, labels_treino))
+
+# Usando k=5 para métricas
+k_valor <- 5
+previsoes_knn <- knn(train = dados_treino_features, test = dados_teste_features, cl = labels_treino, k = k_valor)
+
+# Métricas
+matriz_confusao_knn <- table(Real = dados_teste$Classe_Fator, Previsto = previsoes_knn)
+Acuracia_knn <- sum(diag(matriz_confusao_knn)) / sum(matriz_confusao_knn)
+cat("Matriz de Confusão (Teste, k=5):\n"); print(matriz_confusao_knn)
+cat(sprintf("Acurácia (Teste): %.4f\n", Acuracia_knn))
